@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Bescrambled — Adaptive + Frequency Cache + Spinner + Upload</title>
+<style>
+:root{
+  --bg:#f0f9ff; --card:#fff; --primary:#4a90e2; --accent:#f6b93b; --success:#27ae60;
+  --text:#153243; --muted:#6b7280; --shadow:rgba(16,24,40,0.08);
+}
+*{box-sizing:border-box}
+body{background:var(--bg);font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial;margin:12px;display:flex;justify-content:center;color:var(--text)}
+.container{width:100%;max-width:780px;background:var(--card);border-radius:14px;padding:14px;box-shadow:0 6px 30px var(--shadow)}
+.header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.title{font-weight:800;color:var(--primary);font-size:1.05rem}
+.controls-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.small-btn{background:var(--primary);color:#fff;border:none;padding:8px 12px;border-radius:10px;cursor:pointer;font-weight:700}
+.small-btn.secondary{background:#eef6ff;color:var(--primary);border:1px solid rgba(74,144,226,0.12)}
+.small-btn:active{transform:translateY(1px)}
+.grid{display:grid;grid-template-columns:1fr 320px;gap:12px;margin-top:12px}
+@media (max-width:880px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border-radius:12px;padding:10px;box-shadow:0 4px 14px var(--shadow)}
+.scorebar{display:flex;gap:8px;justify-content:space-between;font-weight:700;color:var(--muted)}
+.sentence-area{min-height:64px;padding:10px;border-radius:10px;background:linear-gradient(180deg,#ffffff,#f8fbff);display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;position:relative;overflow:visible}
+.word{background:#d9f3f6;padding:8px 12px;border-radius:22px;cursor:grab;font-weight:700;box-shadow:0 3px 8px var(--shadow);user-select:none;min-width:28px;text-align:center}
+.word.dragging{opacity:.75;transform:scale(1.06);cursor:grabbing;box-shadow:0 12px 30px rgba(74,144,226,.18)}
+.small{font-size:12px;color:var(--muted)}
+.message{min-height:20px;font-weight:700;text-align:center;color:var(--primary)}
+.input, .select{width:100%;padding:8px;border-radius:8px;border:1px solid #e6eefb}
+textarea{width:100%;min-height:86px;padding:8px;border-radius:10px;border:1px solid #e6eefb;font-family:monospace;resize:vertical;color:var(--text)}
+/* Circular spinner */
+.spinner-wrap{display:none;align-items:center;justify-content:center;margin:8px 0}
+.spinner{position:relative;width:58px;height:58px}
+.spinner svg{transform:rotate(-90deg)}
+.spinner .pct{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;color:#2563eb}
+.confetti-piece{position:absolute;width:8px;height:8px;border-radius:2px;pointer-events:none;z-index:9999}
+</style>
+</head>
+<body>
+<div class="container" role="application" aria-label="Bescrambled game">
+  <div class="header">
+    <div>
+      <div class="title">Bescrambled — Adaptive Sentence Unscramble</div>
+      <div class="small">Drag words into order. Difficulty uses word length + real word-frequency with caching.</div>
+    </div>
+    <div class="controls-row">
+      <button id="saveDataBtn" class="small-btn">Save</button>
+      <button id="loadDataBtn" class="small-btn secondary">Load</button>
+      <button id="resetDataBtn" class="small-btn secondary">Clear Saved</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- Left: game -->
+    <div class="card">
+      <div class="scorebar">
+        <div>Score: <span id="scoreDisplay">0</span></div>
+        <div>Level: <span id="levelDisplay">1.0</span></div>
+        <div>Attempts: <span id="attemptsDisplay">0</span></div>
+      </div>
+
+      <!-- Spinner (shows only during difficulty recalculation) -->
+      <div class="spinner-wrap" id="spinnerWrap" aria-live="polite">
+        <div class="spinner">
+          <svg width="58" height="58">
+            <circle cx="29" cy="29" r="26" stroke="#e5e7eb" stroke-width="6" fill="none"/>
+            <circle id="spinnerArc" cx="29" cy="29" r="26" stroke="#60a5fa" stroke-width="6" fill="none" stroke-linecap="round" stroke-dasharray="163.3628" stroke-dashoffset="163.3628"/>
+          </svg>
+          <div class="pct" id="spinnerPct">0%</div>
+        </div>
+      </div>
+
+      <div class="sentence-area" id="sentenceContainer" aria-live="polite"></div>
+      <div class="small" style="display:flex;gap:8px;align-items:center;justify-content:space-between;margin-top:6px">
+        <div>Last completed: <span id="lastSentence">None yet</span></div>
+        <div>Time: <span id="timeDisplay">0s</span></div>
+      </div>
+
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:8px">
+        <button id="shuffleBtn" class="small-btn secondary">Shuffle</button>
+        <button id="resetGameBtn" class="small-btn">Reset Game</button>
+        <button id="exportCustomBtn" class="small-btn secondary">Export Custom</button>
+      </div>
+
+      <div class="message" id="message"></div>
+    </div>
+
+    <!-- Right: settings & loaders -->
+    <div class="card">
+      <div class="small" style="font-weight:800;margin-bottom:6px">Settings</div>
+      <label class="small">Letter Scramble
+        <input type="checkbox" id="letterScrambleToggle" style="margin-left:8px"/>
+      </label>
+      <div style="height:8px"></div>
+      <label class="small">Sentence Set
+        <select id="sentenceSetSelector" class="select" style="margin-top:4px">
+          <option value="basic">Basic</option>
+          <option value="advanced">Advanced</option>
+          <option value="custom">Custom</option>
+        </select>
+      </label>
+      <div style="height:8px"></div>
+      <div class="small" style="font-weight:800;margin-bottom:6px">Difficulty</div>
+      <label class="small">Increase (on correct)<input id="diffIncreaseInput" class="input" type="number" step="0.1" value="0.5" style="margin-top:4px"/></label>
+      <label class="small" style="margin-top:6px">Decrease (on fail)<input id="diffDecreaseInput" class="input" type="number" step="0.1" value="0.3" style="margin-top:4px"/></label>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <label class="small" style="flex:1">Min<input id="diffMinInput" class="input" type="number" step="0.1" value="1"/></label>
+        <label class="small" style="flex:1">Max<input id="diffMaxInput" class="input" type="number" step="0.1" value="10"/></label>
+      </div>
+
+      <div style="height:12px"></div>
+      <div class="small" style="font-weight:800;margin-bottom:6px">Import from URL</div>
+      <input id="urlInput" class="input" placeholder="https://example.com/sentences.json"/>
+      <button id="loadUrlBtn" class="small-btn" style="margin-top:6px">Load URL</button>
+      <div id="urlMessage" class="small" style="margin-top:6px"></div>
+
+      <div style="height:12px"></div>
+      <div class="small" style="font-weight:800;margin-bottom:6px">Load Sentences (JSON or plain text)</div>
+      <textarea id="loadSentencesField" placeholder='Paste sentences here. Accepts JSON array or plain text, one per line.'></textarea>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <button id="loadSentencesBtn" class="small-btn">Add & Sort</button>
+        <button id="exportSentencesBtn" class="small-btn secondary">Export JSON</button>
+      </div>
+      <input type="file" id="uploadJson" accept=".json" style="margin-top:6px"/>
+      <div id="loadMsg" class="small" style="margin-top:6px"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(async function(){
+  // ---- Base sentence sets (short demo lists; you can expand later) ----
+  const BASIC = [
+    "I have a dog.","She works in a bank.","We like apples.","He drives a car.","The teacher is kind.",
+    "They play football.","The sun is hot.","I drink water.","She reads a book.","My father cooks dinner."
+  ];
+  const ADVANCED = [
+    "To be or not to be, that is the question.","All that glitters is not gold.",
+    "A journey of a thousand miles begins with a single step.",
+    "Life is what happens when you're busy making other plans.",
+    "In the middle of difficulty lies opportunity.",
+    "Knowledge speaks, but wisdom listens.","The pen is mightier than the sword.",
+    "The early bird catches the worm."
+  ];
+
+  // ---- DOM ----
+  const sentenceContainer = document.getElementById("sentenceContainer");
+  const scoreDisplay = document.getElementById("scoreDisplay");
+  const levelDisplay = document.getElementById("levelDisplay");
+  const attemptsDisplay = document.getElementById("attemptsDisplay");
+  const lastSentenceSpan = document.getElementById("lastSentence");
+  const timeDisplay = document.getElementById("timeDisplay");
+  const messageDiv = document.getElementById("message");
+
+  const shuffleBtn = document.getElementById("shuffleBtn");
+  const resetGameBtn = document.getElementById("resetGameBtn");
+  const exportCustomBtn = document.getElementById("exportCustomBtn");
+
+  const saveDataBtn = document.getElementById("saveDataBtn");
+  const loadDataBtn = document.getElementById("loadDataBtn");
+  const resetDataBtn = document.getElementById("resetDataBtn");
+
+  const letterScrambleToggle = document.getElementById("letterScrambleToggle");
+  const sentenceSetSelector = document.getElementById("sentenceSetSelector");
+
+  const loadUrlBtn = document.getElementById("loadUrlBtn");
+  const urlInput = document.getElementById("urlInput");
+  const urlMessage = document.getElementById("urlMessage");
+
+  const loadSentencesField = document.getElementById("loadSentencesField");
+  const loadSentencesBtn = document.getElementById("loadSentencesBtn");
+  const exportSentencesBtn = document.getElementById("exportSentencesBtn");
+  const uploadJson = document.getElementById("uploadJson");
+  const loadMsg = document.getElementById("loadMsg");
+
+  const diffIncreaseInput = document.getElementById("diffIncreaseInput");
+  const diffDecreaseInput = document.getElementById("diffDecreaseInput");
+  const diffMinInput = document.getElementById("diffMinInput");
+  const diffMaxInput = document.getElementById("diffMaxInput");
+
+  // Spinner
+  const spinnerWrap = document.getElementById("spinnerWrap");
+  const spinnerArc = document.getElementById("spinnerArc");
+  const spinnerPct = document.getElementById("spinnerPct");
+  const CIRCUM = 2 * Math.PI * 26; // r=26
+
+  // ---- Game state ----
+  let score = 0;
+  let attempts = 0;
+  let level = parseFloat(diffMinInput.value) || 1;
+  let scrambleLetters = false;
+
+  let sentenceSetName = "basic"; // basic | advanced | custom
+  let customSentences = []; // merged list for custom
+  let sentenceDifficultyCache = new Map(); // sentence -> raw difficulty
+
+  let frequencyCache = {}; // word -> frequency
+  let currentSentence = "";
+  let originalWords = [];
+  let shuffledWords = [];
+  let startTime = null;
+
+  // WebAudio
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  const audioCtx = new AudioContext();
+  function playBeep(ok){
+    if(audioCtx.state === "suspended") audioCtx.resume();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.connect(g); g.connect(audioCtx.destination);
+    o.type = ok ? "triangle" : "square"; o.frequency.value = ok ? 880 : 220;
+    g.gain.setValueAtTime(0.12, audioCtx.currentTime);
+    o.start(); o.stop(audioCtx.currentTime + 0.12);
+  }
+
+  function setMessage(t, ms=3000){ messageDiv.textContent = t || ""; if(t && ms) setTimeout(()=>{ if(messageDiv.textContent===t) messageDiv.textContent=""; }, ms); }
+  function updateStats(){
+    scoreDisplay.textContent = score;
+    levelDisplay.textContent = level.toFixed(1);
+    attemptsDisplay.textContent = attempts;
+    timeDisplay.textContent = startTime ? Math.round((Date.now()-startTime)/1000)+"s" : "0s";
+  }
+
+  // ---- Spinner (real progress) ----
+  let progressTotal = 0, progressDone = 0, progressActive = false;
+  function spinnerStart(total){
+    progressTotal = Math.max(1,total|0);
+    progressDone = 0; progressActive = true;
+    spinnerWrap.style.display = "flex";
+    spinnerSet(0);
+  }
+  function spinnerAdvance(n=1){
+    if(!progressActive) return;
+    progressDone = Math.min(progressTotal, progressDone + n);
+    spinnerSet((progressDone/progressTotal)*100);
+    if(progressDone >= progressTotal) spinnerFinish();
+  }
+  function spinnerSet(pct){
+    const clamp = Math.max(0, Math.min(100, pct));
+    const offset = CIRCUM * (1 - clamp/100);
+    spinnerArc.style.strokeDasharray = String(CIRCUM);
+    spinnerArc.style.strokeDashoffset = String(offset);
+    spinnerPct.textContent = Math.round(clamp) + "%";
+  }
+  function spinnerFinish(){
+    progressActive = false;
+    spinnerSet(100);
+    // little pop
+    spinnerWrap.animate([{transform:"scale(1)"},{transform:"scale(1.08)"},{transform:"scale(1)"}],{duration:300,easing:"ease-out"});
+    setTimeout(()=>{ spinnerWrap.style.display="none"; }, 500);
+  }
+
+  // ---- Frequency cache ----
+  function loadFrequencyCache(){
+    try{ const s = localStorage.getItem("bescrambled_freq_cache_v1"); if(s) frequencyCache = JSON.parse(s);}catch(e){frequencyCache={};}
+  }
+  function saveFrequencyCache(){ localStorage.setItem("bescrambled_freq_cache_v1", JSON.stringify(frequencyCache)); }
+
+  async function fetchWordFreq(word){
+    const w = word.toLowerCase();
+    if(frequencyCache[w] !== undefined){ spinnerAdvance(1); return frequencyCache[w]; }
+    try{
+      const r = await fetch(`https://api.datamuse.com/words?sp=${encodeURIComponent(w)}&md=f&max=1`);
+      const data = await r.json();
+      let freq = 0.0001;
+      if(Array.isArray(data) && data.length && data[0].tags){
+        const tag = data[0].tags.find(t => t.startsWith("f:"));
+        if(tag) freq = parseFloat(tag.slice(2)) || 0.0001;
+      }
+      frequencyCache[w] = freq; saveFrequencyCache(); spinnerAdvance(1); return freq;
+    }catch(e){ frequencyCache[w]=0.0001; saveFrequencyCache(); spinnerAdvance(1); return 0.0001; }
+  }
+
+  // ---- Difficulty ----
+  async function calcSentenceDifficulty(sentence){
+    const words = (sentence||"").toLowerCase().match(/\b\w+\b/g) || [];
+    if(words.length===0) return 1;
+    let inv = 0;
+    for(const w of words){ const f = await fetchWordFreq(w); inv += 1/Math.max(0.000001,f); }
+    // weight: avg inverse freq + length
+    return (inv/words.length)*10 + words.length*0.5;
+  }
+  function mapRawToLevel(raw){
+    const min = parseFloat(diffMinInput.value)||1, max=parseFloat(diffMaxInput.value)||10;
+    const lvl = raw/2; // compress scale
+    return Math.max(min, Math.min(max, lvl));
+  }
+
+  // ---- Build difficulty cache with REAL progress ----
+  // steps:
+  // 1) Collect unique words across sentences needing calc and count missing freq -> spinnerStart(totalUnits)
+  //    totalUnits = uniqueWords + sentencesToCalc + 1 (sort/update)
+  // 2) For each unique word: cache hit -> advance; else fetch->advance
+  // 3) For each sentence: compute difficulty -> advance
+  // 4) Sort/update -> advance
+  async function buildDifficultiesWithProgress(sentences){
+    // Which sentences need difficulty?
+    const needSent = sentences.filter(s => !sentenceDifficultyCache.has(s));
+    // Unique words among all sentences that need difficulty (and among those whose words' freqs might be missing)
+    const wordSet = new Set();
+    for(const s of sentences){
+      const words = (s||"").toLowerCase().match(/\b\w+\b/g) || [];
+      for(const w of words) wordSet.add(w);
+    }
+    // Count units: every unique word contributes 1; every sentence calc contributes 1; sort/update 1
+    const totalUnits = wordSet.size + needSent.length + 1;
+    spinnerStart(totalUnits);
+
+    // 2) ensure frequencies present (advance for cached too)
+    for(const w of wordSet){
+      if(frequencyCache[w] !== undefined){ spinnerAdvance(1); }
+      else { await fetchWordFreq(w); /* fetchWordFreq advances inside */ }
+    }
+
+    // 3) compute missing sentence difficulties
+    for(const s of needSent){
+      const d = await calcSentenceDifficulty(s); // fetchWordFreq inside already advanced
+      sentenceDifficultyCache.set(s, d);
+      spinnerAdvance(1);
+    }
+
+    // 4) final sort/update tick
+    spinnerAdvance(1);
+  }
+
+  // ---- Sentence flow ----
+  function shuffleArray(a){ for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];} return a;}
+  function scrambleWordLetters(word){
+    if(word.length<=3) return word;
+    const arr = word.split(""), mid = arr.slice(1,-1);
+    for(let i=mid.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[mid[i],mid[j]]=[mid[j],mid[i]];}
+    return arr[0]+mid.join("")+arr[arr.length-1];
+  }
+
+  async function nextSentence(){
+    // Choose active set
+    let active = sentenceSetSelector.value==="basic" ? BASIC.slice()
+               : sentenceSetSelector.value==="advanced" ? ADVANCED.slice()
+               : customSentences.slice();
+
+    if(active.length===0){ setMessage("No sentences in this set."); return; }
+
+    // Build/ensure difficulties (real spinner progress)
+    await buildDifficultiesWithProgress(active);
+
+    // Pick sentence near level
+    const mapped = active.map(s => ({ s, raw: sentenceDifficultyCache.get(s)||1, lvl: mapRawToLevel(sentenceDifficultyCache.get(s)||1) }));
+    const near = mapped.filter(x => Math.abs(x.lvl - level) <= 1);
+    const pool = near.length ? near : mapped;
+    const pick = pool[Math.floor(Math.random()*pool.length)];
+    currentSentence = pick.s;
+
+    originalWords = currentSentence.replace(/[.?!]$/,"").split(/\s+/);
+    shuffledWords = originalWords.slice(); shuffleArray(shuffledWords);
+    if(letterScrambleToggle.checked) shuffledWords = shuffledWords.map(scrambleWordLetters);
+
+    attempts = 0; startTime = Date.now();
+    renderSentence(); updateStats(); setMessage("");
+  }
+
+  function renderSentence(){
+    sentenceContainer.innerHTML = "";
+    shuffledWords.forEach((word, idx)=>{
+      const span = document.createElement("span");
+      span.className = "word"; span.textContent = word; span.draggable = true; span.dataset.index = idx;
+      span.addEventListener("dragstart", onDragStart);
+      span.addEventListener("dragover", onDragOver);
+      span.addEventListener("drop", onDrop);
+      span.addEventListener("dragend", onDragEnd);
+      span.addEventListener("touchstart", onTouchStart, {passive:false});
+      span.addEventListener("touchmove", onTouchMove, {passive:false});
+      span.addEventListener("touchend", onTouchEnd);
+      sentenceContainer.appendChild(span);
+    });
+  }
+
+  // ---- DnD with partial-correct non-penalty ----
+  let dragSrcIndex = null;
+  function onDragStart(e){ dragSrcIndex = Number(e.target.dataset.index); e.dataTransfer.setData("text/plain", String(dragSrcIndex)); e.target.classList.add("dragging"); }
+  function onDragOver(e){
+    e.preventDefault();
+    const over = e.target;
+    if(!over || !over.classList.contains("word")) return;
+    const targetIndex = Number(over.dataset.index);
+    if(dragSrcIndex===null || dragSrcIndex===targetIndex) return;
+    const moved = shuffledWords[dragSrcIndex];
+    shuffledWords.splice(dragSrcIndex,1); shuffledWords.splice(targetIndex,0,moved);
+    renderSentence();
+    dragSrcIndex = targetIndex;
+    evaluateMoveForPenalty(moved, targetIndex);
+  }
+  function onDrop(e){ e.preventDefault(); dragSrcIndex=null; checkComplete(); }
+  function onDragEnd(e){ e.target.classList.remove("dragging"); }
+
+  let touchDragging=false, touchSrcIndex=null;
+  function onTouchStart(e){
+    e.preventDefault();
+    const el=e.target; if(!el.classList.contains("word"))return;
+    touchDragging=true; touchSrcIndex=Number(el.dataset.index); el.classList.add("dragging");
+  }
+  function onTouchMove(e){
+    if(!touchDragging)return; e.preventDefault();
+    const t=e.touches[0]; const el=document.elementFromPoint(t.clientX,t.clientY);
+    if(!el || !el.classList.contains("word")) return;
+    const targetIndex = Number(el.dataset.index);
+    if(targetIndex===touchSrcIndex) return;
+    const moved = shuffledWords[touchSrcIndex];
+    shuffledWords.splice(touchSrcIndex,1); shuffledWords.splice(targetIndex,0,moved);
+    renderSentence(); touchSrcIndex=targetIndex; evaluateMoveForPenalty(moved, targetIndex);
+  }
+  function onTouchEnd(){ touchDragging=false; touchSrcIndex=null; document.querySelectorAll(".word").forEach(w=>w.classList.remove("dragging")); checkComplete(); }
+
+  function evaluateMoveForPenalty(movedWord, targetIndex){
+    const movedNorm = movedWord.toLowerCase().replace(/[^a-z]/g,"");
+    const origIdx = originalWords.findIndex(w => w.toLowerCase().replace(/[^a-z]/g,"")===movedNorm);
+    const correctOrdinal = (origIdx === targetIndex);
+    let correctFollowing = false;
+    if(targetIndex>0 && origIdx>=0){
+      const prevUser = (shuffledWords[targetIndex-1]||"").toLowerCase().replace(/[^a-z]/g,"");
+      const prevOrig = (originalWords[targetIndex-1]||"").toLowerCase().replace(/[^a-z]/g,"");
+      const currOrig = (originalWords[targetIndex]||"").toLowerCase().replace(/[^a-z]/g,"");
+      if(prevUser===prevOrig && movedNorm===currOrig) correctFollowing = true;
+    }
+    if(!(correctOrdinal||correctFollowing)){ attempts++; playBeep(false); setMessage("Keep going…"); updateStats(); }
+  }
+
+  function checkComplete(){
+    const normUser = shuffledWords.map(w=>w.toLowerCase().replace(/[^a-z]/g,""));
+    const normOrig = originalWords.map(w=>w.toLowerCase().replace(/[^a-z]/g,""));
+    const ok = normUser.length===normOrig.length && normUser.every((v,i)=>v===normOrig[i]);
+    if(ok){
+      let base = 10 * Math.max(1, Math.round(level));
+      if(letterScrambleToggle.checked) base = Math.round(base*1.5);
+      const pts = Math.max(1, Math.round(base / Math.max(1, attempts)));
+      score += pts; setMessage(`Correct! +${pts} pts`, 2200); playBeep(true);
+      confettiBurst(sentenceContainer); bounceWords();
+      lastSentenceSpan.textContent = currentSentence;
+      adaptLevel(); setTimeout(()=>{ nextSentence(); }, 900);
+    }
+  }
+
+  function bounceWords(){
+    const nodes = Array.from(sentenceContainer.children);
+    nodes.forEach((n,i)=> n.animate([{transform:"translateY(0)"},{transform:"translateY(-8px)"},{transform:"translateY(0)"}],{duration:350,delay:i*30,easing:"ease-out"}) );
+  }
+  function confettiBurst(container){
+    const colors=['#f6b93b','#78e08f','#60a3bc','#e55039','#4a90e2','#f8a5c2'];
+    const rect = container.getBoundingClientRect();
+    for(let i=0;i<26;i++){
+      const d=document.createElement("div"); d.className="confetti-piece";
+      d.style.background=colors[Math.floor(Math.random()*colors.length)];
+      d.style.left=(Math.random()*rect.width)+"px"; d.style.top=(Math.random()*rect.height*0.2)+"px";
+      container.appendChild(d);
+      const fx=(Math.random()-0.5)*120, fy=140+Math.random()*140;
+      d.animate([{transform:"translate(0,0) rotate(0deg)",opacity:1},{transform:`translate(${fx}px,${fy}px) rotate(${Math.random()*360}deg)`,opacity:0}],{duration:1400+Math.random()*600,easing:"cubic-bezier(.2,.7,.2,1)",fill:"forwards"});
+      setTimeout(()=>d.remove(),2200);
+    }
+  }
+
+  function adaptLevel(){
+    const min = parseFloat(diffMinInput.value)||1, max=parseFloat(diffMaxInput.value)||10;
+    // simple nudge: faster solutions = increase, else slight decrease
+    const elapsed = (Date.now()-startTime)/1000;
+    if(elapsed < Math.max(3, originalWords.length*0.7)) level = Math.min(max, level + parseFloat(diffIncreaseInput.value||0.5));
+    else level = Math.max(min, level - parseFloat(diffDecreaseInput.value||0.3));
+    updateStats();
+  }
+
+  // ---- Save/Load/Clear ----
+  function saveGame(){
+    const data = {
+      score, level, attempts, scrambleLetters,
+      customSentences,
+      frequencyCache,
+      sentenceDifficulty: Array.from(sentenceDifficultyCache.entries())
+    };
+    localStorage.setItem("bescrambled_game_v2", JSON.stringify(data));
+    setMessage("Game saved.");
+  }
+  function loadGame(){
+    try{
+      const s = localStorage.getItem("bescrambled_game_v2");
+      if(!s){ setMessage("No saved game found."); return; }
+      const d = JSON.parse(s);
+      score = d.score||0; level = d.level||level; attempts=d.attempts||0;
+      scrambleLetters=!!d.scrambleLetters; letterScrambleToggle.checked=scrambleLetters;
+      if(Array.isArray(d.customSentences)) customSentences=d.customSentences;
+      if(d.frequencyCache) frequencyCache=d.frequencyCache;
+      if(Array.isArray(d.sentenceDifficulty)) sentenceDifficultyCache=new Map(d.sentenceDifficulty);
+      updateStats(); setMessage("Game loaded."); nextSentence();
+    }catch(e){ setMessage("Failed to load."); }
+  }
+  function clearSaved(){
+    localStorage.removeItem("bescrambled_game_v2");
+    localStorage.removeItem("bescrambled_freq_cache_v1");
+    sentenceDifficultyCache = new Map();
+    frequencyCache = {};
+    setMessage("Saved data cleared.");
+  }
+
+  // ---- URL import (then recalculation triggers spinner) ----
+  async function importFromURL(url){
+    urlMessage.textContent="Loading…";
+    try{
+      const proxy = "https://api.allorigins.win/raw?url=" + encodeURIComponent(url);
+      const r = await fetch(proxy); if(!r.ok) throw new Error("Network");
+      const text = await r.text();
+      let arr;
+      try{ arr = JSON.parse(text); if(!Array.isArray(arr)) throw 0; }
+      catch{ arr = text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean); }
+      await addToCustom(arr);
+      urlMessage.textContent = `Imported ${arr.length} sentences.`;
+      setTimeout(()=>urlMessage.textContent="",3000);
+    }catch(e){ urlMessage.textContent="Failed (CORS or invalid data)."; setTimeout(()=>urlMessage.textContent="",3000); }
+  }
+
+  // ---- Load Sentences handling ----
+  function parseInputToArray(text){
+    text = text.trim(); if(!text) return [];
+    try{ const j = JSON.parse(text); if(Array.isArray(j)) return j.map(s=>String(s).trim()).filter(Boolean); }catch{}
+    // fallback: plain text lines
+    const arr = text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    // auto-format field to JSON for the user
+    loadSentencesField.value = JSON.stringify(arr, null, 2);
+    return arr;
+  }
+
+  async function addToCustom(sentArray){
+    if(!Array.isArray(sentArray) || sentArray.length===0) return;
+    const set = new Set(customSentences.map(s=>s.trim()));
+    for(const s of sentArray){ const t=String(s||"").trim(); if(t && !set.has(t)){ customSentences.push(t); set.add(t); } }
+    // Recalculate with real-progress spinner:
+    await buildDifficultiesWithProgress(customSentences);
+    // Sort easiest -> hardest
+    customSentences.sort((a,b)=> (sentenceDifficultyCache.get(a)||0) - (sentenceDifficultyCache.get(b)||0));
+    sentenceSetSelector.value="custom";
+    setMessage(`Custom updated (${customSentences.length}).`);
+    await nextSentence();
+  }
+
+  function exportCustomToField(){ loadSentencesField.value = JSON.stringify(customSentences, null, 2); setMessage("Exported custom set to field."); }
+
+  // ---- Events ----
+  shuffleBtn.addEventListener("click", ()=>{ shuffleArray(shuffledWords); renderSentence(); });
+  resetGameBtn.addEventListener("click", ()=>{ score=0; attempts=0; level=parseFloat(diffMinInput.value)||1; setMessage("Game reset."); nextSentence(); });
+  exportCustomBtn.addEventListener("click", exportCustomToField);
+
+  saveDataBtn.addEventListener("click", saveGame);
+  loadDataBtn.addEventListener("click", loadGame);
+  resetDataBtn.addEventListener("click", clearSaved);
+
+  letterScrambleToggle.addEventListener("change", ()=>{ scrambleLetters=letterScrambleToggle.checked; nextSentence(); });
+  sentenceSetSelector.addEventListener("change", ()=>{ nextSentence(); });
+
+  loadUrlBtn.addEventListener("click", ()=>{ const u=urlInput.value.trim(); if(u) importFromURL(u); else { urlMessage.textContent="Enter a URL."; setTimeout(()=>urlMessage.textContent="",2000);} });
+
+  loadSentencesBtn.addEventListener("click", async ()=>{
+    loadMsg.textContent="Parsing…";
+    const arr = parseInputToArray(loadSentencesField.value);
+    if(arr.length===0){ loadMsg.textContent="No sentences found."; setTimeout(()=>loadMsg.textContent="",2000); return; }
+    await addToCustom(arr);
+    loadMsg.textContent=`Loaded ${arr.length} sentence(s).`; setTimeout(()=>loadMsg.textContent="",2500);
+  });
+
+  exportSentencesBtn.addEventListener("click", exportCustomToField);
+
+  uploadJson.addEventListener("change", (evt)=>{
+    const file = evt.target.files?.[0]; if(!file) return;
+    const reader = new FileReader();
+    reader.onload = async (e)=>{
+      try{
+        const arr = JSON.parse(String(e.target.result));
+        if(!Array.isArray(arr)) throw 0;
+        await addToCustom(arr);
+        loadMsg.textContent=`Uploaded ${arr.length} sentence(s).`; setTimeout(()=>loadMsg.textContent="",2500);
+      }catch{ loadMsg.textContent="Invalid JSON file (needs an array of sentences)."; setTimeout(()=>loadMsg.textContent="",3000); }
+    };
+    reader.readAsText(file);
+    // reset input so same file can be uploaded again later
+    evt.target.value = "";
+  });
+
+  // ---- Init ----
+  function loadSavedFreq(){ try{ const s=localStorage.getItem("bescrambled_freq_cache_v1"); if(s) frequencyCache=JSON.parse(s);}catch{} }
+  loadSavedFreq();
+  await nextSentence(); updateStats();
+})();
+</script>
+</body>
+</html>
